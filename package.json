@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "bridge": "node bin/bridge.mjs"
+    "bridge": "node bin/bridge.js"
   },
   "dependencies": {
     "@bitcoin-desktop/schema": "github:bitcoin-desktop/schema#gh-pages"

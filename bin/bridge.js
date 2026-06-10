@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The lab's bridge: real testnet4 P2P on one side, WebSocket for the browser
 // on the other. The bridge itself is the schema package's reference one.
-import { startBridge } from '@bitcoin-desktop/schema/bridge/bridge.mjs';
+import { startBridge } from '@bitcoin-desktop/schema/bridge/bridge.js';
 
 const args = process.argv.slice(2);
 const i = args.indexOf('--port');
