@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>testnet4 lab — a browser node anchored at genesis</title>
+<script type="importmap">
+{ "imports": { "@bitcoin-desktop/schema/": "https://bitcoin-desktop.github.io/schema/" } }
+</script>
+<style>
+  :root {
+    --bg: #ffffff; --panel: #f6f8fa; --border: #d0d7de;
+    --fg: #1f2328; --muted: #57606a; --accent: #e8830c; --link: #0969da;
+    --ok: #1a7f37; --bad: #cf222e;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  h1 { font-size: 1.7rem; margin: 0 0 .2rem; } h1 span { color: var(--accent); }
+  p.tag { color: var(--muted); margin: 0 0 1.2rem; }
+  a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
+  .controls { display: flex; gap: .8rem; align-items: end; flex-wrap: wrap; }
+  .controls label { font-size: .8rem; color: var(--muted); display: block; }
+  input { background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+          border-radius: 8px; padding: .45rem .6rem; font: 13px var(--mono); width: 15rem; }
+  button { background: var(--accent); color: #fff; font-weight: 600; border: none;
+           border-radius: 8px; padding: .55rem 1.4rem; cursor: pointer; font-size: 1rem; }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .5; cursor: wait; }
+  .bar { height: 10px; background: var(--panel); border: 1px solid var(--border);
+         border-radius: 999px; margin-top: 1rem; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); width: 0%; transition: width .3s; }
+  #status { margin-top: .5rem; font: 14px var(--mono); color: var(--muted); min-height: 1.4em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: .8rem; margin-top: 1.2rem; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: .8rem 1rem; }
+  .stat .k { font-size: .75rem; color: var(--muted); }
+  .stat .v { font: 600 1.05rem var(--mono); overflow-wrap: anywhere; }
+  .stat .v.ok { color: var(--ok); }
+  footer { margin-top: 3rem; color: var(--muted); font-size: .85rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>testnet4 <span>lab</span></h1>
+  <p class="tag"><b>Phase A:</b> a browser node anchored at <em>genesis</em> — every one of
+     testnet4's ~139,000 headers validated locally (PoW, BIP 94 retargets, min-difficulty
+     walk-backs, timewarp), persisted in IndexedDB, no checkpoint trust at all.
+     Fast path: <code>npm run bridge</code> (2,000 headers/message); without it, esplora
+     (slow, but progress survives reloads).
+     · <a href="https://github.com/bitcoin-desktop/testnet4">github</a></p>
+
+  <div class="controls">
+    <div><label for="bridge">bridge (optional — <code>npm run bridge</code>)</label>
+      <input id="bridge" spellcheck="false" placeholder="ws://localhost:8335"></div>
+    <button id="sync">Sync from genesis</button>
+    <button id="stop" style="background:var(--muted)" disabled>Pause</button>
+  </div>
+  <div class="bar"><div id="fill"></div></div>
+  <div id="status"></div>
+  <div class="grid" id="stats"></div>
+
+  <footer>
+    Engines and consensus rules imported live from
+    <a href="https://bitcoin-desktop.github.io/schema/">bitcoin-desktop/schema</a>.
+    Phase B (the complete BIP 158 filter chain) and C (the wallet) follow.
+    Independent community project; not affiliated with Bitcoin Core.
+  </footer>
+</div>
+<script type="module">
+  import { Codec } from '@bitcoin-desktop/schema/codec/codec.js';
+  import { P2pEngine } from '@bitcoin-desktop/schema/codec/p2p.js';
+  import { HeaderEngine } from '@bitcoin-desktop/schema/codec/headers.js';
+  import { LightNode, IdbStorage, EsploraSource, BridgeSource } from '@bitcoin-desktop/schema/codec/node.js';
+
+  const SCHEMA = 'https://bitcoin-desktop.github.io/schema/';
+  const $ = (id) => document.getElementById(id);
+  const load = async (p) => (await fetch(SCHEMA + p)).json();
+  const p2pSchema = await load('schema/p2p.jsonld');
+  const codec = new Codec(await load('schema/core.jsonld'), await load('schema/proof.jsonld'), p2pSchema);
+  const chainSchema = await load('schema/chain.jsonld');
+  const validateSchema = await load('schema/validate.jsonld');
+  const params = chainSchema['@graph'].find((n) => n['@id'] === 'btc:testnet4');
+  const engine = HeaderEngine.fromSchemas(codec, chainSchema, validateSchema, 'btc:testnet4');
+
+  // the trust anchor is the protocol itself: testnet4's genesis header
+  const GENESIS_HEADER =
+    '0100000000000000000000000000000000000000000000000000000000000000000000004e7b2b9128fe0291db0693af2ae418b767e657cd407e80cb1434221eaea7a07a046f3566ffff001dbb0c7817';
+  const genesis = codec.decode('BlockHeader', GENESIS_HEADER);
+  if (codec.blockHash(genesis) !== params.genesisHash) {
+    throw new Error('embedded genesis does not match schema params');
+  }
+  const checkpoint = { height: 0, rawHeader: GENESIS_HEADER, hash: params.genesisHash };
+
+  const node = new LightNode({
+    codec, headerEngine: engine,
+    storage: new IdbStorage('testnet4-lab'),
+    sources: [new EsploraSource('https://mempool.space/testnet4/api', codec)],
+    checkpoint, batchSize: 200,
+  });
+  await node.init();
+
+  let target = null, syncing = false, stop = false;
+  let t0 = 0, h0 = 0;
+
+  function render() {
+    const s = node.status();
+    const pct = target ? Math.min(100, 100 * s.tipHeight / target) : 0;
+    $('fill').style.width = pct + '%';
+    const rate = syncing && t0 ? ((s.tipHeight - h0) / ((Date.now() - t0) / 1000)) : 0;
+    const eta = rate > 1 && target ? (target - s.tipHeight) / rate : null;
+    $('stats').innerHTML = `
+      <div class="stat"><div class="k">anchored at</div><div class="v ok">GENESIS — zero checkpoint trust</div></div>
+      <div class="stat"><div class="k">validated to</div><div class="v">${s.tipHeight.toLocaleString()}${target ? ' / ' + target.toLocaleString() : ''}</div></div>
+      <div class="stat"><div class="k">tip hash</div><div class="v">${s.tipHash.slice(0, 24)}…</div></div>
+      <div class="stat"><div class="k">headers stored</div><div class="v">${s.headersStored.toLocaleString()} (~${(s.headersStored * 80 / 1048576).toFixed(1)} MB)</div></div>
+      <div class="stat"><div class="k">total chain work, accumulated from height 0</div><div class="v">2^${BigInt('0x' + s.chainWork).toString(2).length - 1}</div></div>
+      ${rate > 1 ? `<div class="stat"><div class="k">rate / eta</div><div class="v">${rate.toFixed(0)} headers/s${eta ? ' · ~' + Math.ceil(eta / 60) + ' min' : ''}</div></div>` : ''}`;
+  }
+
+  async function sync() {
+    $('sync').disabled = true; $('stop').disabled = false;
+    syncing = true; stop = false;
+    t0 = Date.now(); h0 = node.meta.tipHeight;
+    try {
+      const bridgeUrl = $('bridge').value.trim();
+      if (bridgeUrl) {
+        const p2p = P2pEngine.fromSchemas(codec, p2pSchema, chainSchema, 'btc:testnet4');
+        const source = new BridgeSource(bridgeUrl, codec, p2p);
+        $('status').textContent = 'syncing via bridge (2,000 headers/message)…';
+        while (!stop) {
+          const before = node.meta.tipHeight;
+          await node.syncP2p(source, { maxBatches: 1 });
+          target = Math.max(target ?? 0, node.meta.tipHeight);
+          render();
+          $('status').textContent = `validated to ${node.meta.tipHeight.toLocaleString()}`;
+          if (node.meta.tipHeight === before) break; // tip reached
+        }
+        source.close();
+      } else {
+        target = await node.sources[0].tipHeight();
+        render();
+        $('status').textContent = 'syncing via esplora (slow — the bridge is ~100× faster)…';
+        while (!stop && node.meta.tipHeight < target) {
+          await node.sync({ maxBatches: 1, onProgress: () => {
+            $('status').textContent = `validated to ${node.meta.tipHeight.toLocaleString()} / ${target.toLocaleString()}`;
+            render();
+          } });
+        }
+      }
+      if (!stop) {
+        $('status').textContent = `✓ the entire testnet4 chain, validated from genesis: ${node.meta.tipHeight.toLocaleString()} headers`;
+      } else {
+        $('status').textContent = `paused at ${node.meta.tipHeight.toLocaleString()} — progress is saved; Sync resumes`;
+      }
+    } catch (e) {
+      $('status').innerHTML = `<span style="color:var(--bad)">✖ ${e.message}</span>`;
+    } finally {
+      syncing = false; $('sync').disabled = false; $('stop').disabled = true;
+      render();
+    }
+  }
+
+  $('sync').addEventListener('click', sync);
+  $('stop').addEventListener('click', () => { stop = true; });
+  render();
+</script>
+</body>
+</html>

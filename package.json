@@ -1,0 +1,16 @@
+{
+  "name": "@bitcoin-desktop/testnet4",
+  "version": "0.0.1",
+  "description": "The testnet4 lab: a browser client with almost no validation gap — genesis-anchored headers, the complete filter chain, a wallet that verifies everything. Independent project; not affiliated with Bitcoin Core.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "bridge": "node bin/bridge.mjs"
+  },
+  "dependencies": {
+    "@bitcoin-desktop/schema": "github:bitcoin-desktop/schema#gh-pages"
+  },
+  "repository": { "type": "git", "url": "https://github.com/bitcoin-desktop/testnet4.git" },
+  "homepage": "https://bitcoin-desktop.github.io/testnet4/",
+  "license": "MIT"
+}
