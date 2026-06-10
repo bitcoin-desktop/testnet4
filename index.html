@@ -63,7 +63,9 @@
 
   <footer>
     Engines and consensus rules imported live from
-    <a href="https://bitcoin-desktop.github.io/schema/">bitcoin-desktop/schema</a>.
+    <a href="https://bitcoin-desktop.github.io/schema/">bitcoin-desktop/schema</a>;
+    the chain is cross-checked against the
+    <a href="https://nip-333.github.io/">NIP-333</a> live header stream.
     Phase B (the complete BIP 158 filter chain) and C (the wallet) follow.
     Independent community project; not affiliated with Bitcoin Core.
   </footer>
@@ -73,6 +75,7 @@
   import { P2pEngine } from '@bitcoin-desktop/schema/codec/p2p.js';
   import { HeaderEngine } from '@bitcoin-desktop/schema/codec/headers.js';
   import { LightNode, IdbStorage, EsploraSource, BridgeSource } from '@bitcoin-desktop/schema/codec/node.js';
+  import { NostrSource } from '@bitcoin-desktop/schema/codec/nostr.js';
 
   const SCHEMA = 'https://bitcoin-desktop.github.io/schema/';
   const $ = (id) => document.getElementById(id);
@@ -93,16 +96,59 @@
   }
   const checkpoint = { height: 0, rawHeader: GENESIS_HEADER, hash: params.genesisHash };
 
+  // the NIP-333 live stream is another independent voice to cross-check —
+  // never a trust anchor; the anchor stays genesis
+  const nostr = new NostrSource({
+    relays: ['wss://relay.damus.io', 'wss://nos.lol'],
+    pubkey: 'cccccccc829b802b7bf52d43edf7cfe62ac89f332a318b6826ac8bd6e73660da',
+    network: 'tbtc4', codec,
+  });
+
   const node = new LightNode({
     codec, headerEngine: engine,
     storage: new IdbStorage('testnet4-lab'),
-    sources: [new EsploraSource('https://mempool.space/testnet4/api', codec)],
+    sources: [new EsploraSource('https://mempool.space/testnet4/api', codec), nostr],
     checkpoint, batchSize: 200,
   });
   await node.init();
 
   let target = null, syncing = false, stop = false;
   let t0 = 0, h0 = 0;
+  let nostrStatus = null;
+
+  function nostrRow() {
+    if (!nostrStatus) return '';
+    const [style, text] = {
+      agree: ['color:var(--ok)', `✓ agrees with our chain @ ${nostrStatus.height?.toLocaleString()}`],
+      diverge: ['color:var(--bad)', `✖ DIVERGES from our chain @ ${nostrStatus.height?.toLocaleString()}`],
+      behind: ['', `stream tip ${nostrStatus.height?.toLocaleString()} — sync to compare`],
+      unreachable: ['', 'relays unreachable'],
+    }[nostrStatus.state];
+    return `<div class="stat"><div class="k"><a href="https://nip-333.github.io/">NIP-333</a> live stream (nostr)</div><div class="v" style="${style}">${text}</div></div>`;
+  }
+
+  // cross-check our genesis-anchored chain against the live stream; top up
+  // from it when it is ahead and within its 12-header window
+  async function nostrCheck() {
+    if (syncing) return;
+    try {
+      const theirTip = await nostr.tipHeight();
+      if (theirTip > node.meta.tipHeight && node.meta.tipHeight >= theirTip - 12) {
+        await node.syncP2p(nostr);
+        target = Math.max(target ?? 0, node.meta.tipHeight);
+      }
+      const h = Math.min(theirTip, node.meta.tipHeight);
+      if (h > theirTip - 12) {
+        const theirs = (await nostr.headersRange(h, 1))[0];
+        const ours = await node.headerAt(h);
+        nostrStatus = ours && codec.encodeHex('BlockHeader', ours) === theirs
+          ? { state: 'agree', height: h } : { state: 'diverge', height: h };
+      } else {
+        nostrStatus = { state: 'behind', height: theirTip };
+      }
+    } catch { nostrStatus = { state: 'unreachable' }; }
+    render();
+  }
 
   function render() {
     const s = node.status();
@@ -116,6 +162,7 @@
       <div class="stat"><div class="k">tip hash</div><div class="v">${s.tipHash.slice(0, 24)}…</div></div>
       <div class="stat"><div class="k">headers stored</div><div class="v">${s.headersStored.toLocaleString()} (~${(s.headersStored * 80 / 1048576).toFixed(1)} MB)</div></div>
       <div class="stat"><div class="k">total chain work, accumulated from height 0</div><div class="v">2^${BigInt('0x' + s.chainWork).toString(2).length - 1}</div></div>
+      ${nostrRow()}
       ${rate > 1 ? `<div class="stat"><div class="k">rate / eta</div><div class="v">${rate.toFixed(0)} headers/s${eta ? ' · ~' + Math.ceil(eta / 60) + ' min' : ''}</div></div>` : ''}`;
   }
 
@@ -159,12 +206,15 @@
     } finally {
       syncing = false; $('sync').disabled = false; $('stop').disabled = true;
       render();
+      nostrCheck();
     }
   }
 
   $('sync').addEventListener('click', sync);
   $('stop').addEventListener('click', () => { stop = true; });
   render();
+  nostrCheck();
+  setInterval(nostrCheck, 60000);
 </script>
 </body>
 </html>
